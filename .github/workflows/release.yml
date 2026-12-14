@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: '版本号 (例如 1.0.1，留空则保持当前版本)'
+        description: '版本号 (例如 2.0.0，留空则保持当前版本)'
         required: false
         default: ''
       release_title:
@@ -40,7 +40,7 @@ jobs:
           INPUT_TITLE: ${{ github.event.inputs.release_title }}
           INPUT_NOTES: ${{ github.event.inputs.release_notes }}
         run: |
-          GRADLE_FILE=android/app/build.gradle.kts
+          GRADLE_FILE=app/build.gradle.kts
           INPUT_VERSION="${RAW_INPUT#v}"
           CURRENT_VERSION=$(grep -E 'versionName\s*=\s*' $GRADLE_FILE | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
 
@@ -77,14 +77,13 @@ jobs:
             else
               RELEASE_NOTES=$(git log -n 10 --pretty=format:"- %s" --no-merges | grep -v "\[skip ci\]" || true)
             fi
-            RELEASE_NOTES="${RELEASE_NOTES:-常规体验优化与问题修复}"
+            RELEASE_NOTES="${RELEASE_NOTES:-架构升级与体验优化}"
           fi
           echo "$RELEASE_NOTES" > release_notes.md
 
           echo "tag_name=$TAG_NAME" >> $GITHUB_OUTPUT
           echo "release_title=$RELEASE_TITLE" >> $GITHUB_OUTPUT
           echo "commit_sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
-          echo "Resolved: $TAG_NAME ($RELEASE_TITLE)"
 
       - name: Upload release notes
         uses: actions/upload-artifact@v4
@@ -104,20 +103,19 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}
 
-      - name: Setup Java JDK 17
+      - name: Setup Java JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build release APK
-        working-directory: android
+      - name: Test core & build release APK
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+          ./gradlew :core:test :app:assembleRelease --no-daemon --stacktrace
 
       - name: Sign APK
         env:
@@ -126,7 +124,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
-          APK_DIR="android/app/build/outputs/apk/release"
+          APK_DIR="app/build/outputs/apk/release"
           SRC_APK=$(find $APK_DIR -maxdepth 1 -name "*.apk" | head -n 1)
           if [ -z "$SRC_APK" ]; then
             echo "Error: No APK file found in $APK_DIR"
@@ -168,90 +166,33 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - name: Setup Java JDK 21
+        uses: actions/setup-java@v4
         with:
-          python-version: '3.12'
+          distribution: 'temurin'
+          java-version: '21'
 
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
-      - name: Create Windows version metadata
+      - name: Build Windows native app-image (jpackage)
         shell: pwsh
         run: |
-          $versionMatch = [regex]::Match(
-            $env:TAG_NAME,
-            '^v?(?<major>\d+)(?:\.(?<minor>\d+))?(?:\.(?<patch>\d+))?(?:\.(?<revision>\d+))?(?:[-+][0-9A-Za-z.-]+)?$'
-          )
-          if (-not $versionMatch.Success) {
-            throw "Release tag '$env:TAG_NAME' is not a supported Windows file version."
-          }
+          $ver = $env:TAG_NAME.TrimStart('v')
+          .\gradlew.bat :desktop:packageWindows "-PappVersion=$ver" --no-daemon
 
-          $versionParts = foreach ($name in @("major", "minor", "patch", "revision")) {
-            $group = $versionMatch.Groups[$name]
-            if ($group.Success) {
-              $number = [int]::Parse($group.Value)
-              if ($number -gt 65535) {
-                throw "Version component '$($group.Value)' exceeds the Windows file version limit."
-              }
-              $number
-            }
-            else {
-              0
-            }
-          }
-          $versionTuple = $versionParts -join ", "
-          $displayVersion = $env:TAG_NAME.TrimStart('v')
-          $versionInfo = @"
-          VSVersionInfo(
-           ffi=FixedFileInfo(
-            filevers=($versionTuple),
-            prodvers=($versionTuple),
-            mask=0x3f,
-            flags=0x0,
-            OS=0x4,
-            fileType=0x1,
-            subtype=0x0,
-            date=(0, 0)
-            ),
-           kids=[
-            StringFileInfo(
-             [
-              StringTable(
-               '040904B0',
-               [
-                StringStruct('FileDescription', '弈算 - 中国象棋 AI 助手'),
-                StringStruct('FileVersion', '$displayVersion'),
-                StringStruct('InternalName', 'Yisuan'),
-                StringStruct('OriginalFilename', 'Yisuan.exe'),
-                StringStruct('ProductName', '弈算'),
-                StringStruct('ProductVersion', '$displayVersion')
-               ])
-             ]),
-            VarFileInfo([VarStruct('Translation', [0x0409, 1200])])
-           ]
-          )
-          "@
-          Set-Content -Path version_info.txt -Value $versionInfo -Encoding utf8NoBOM
-
-      - name: Build with PyInstaller
-        run: >-
-          pyinstaller main.py --name Yisuan --windowed --onedir --noconfirm
-          --icon assets/yisuan.ico --collect-data ttkbootstrap
-          --version-file version_info.txt
-
-      - name: Bundle engine, model and ADB
+      - name: Bundle runtime assets and ADB
         shell: pwsh
         run: |
           $out = "dist/Yisuan"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item -Recurse desktop/build/package/Yisuan/* "$out/"
           Copy-Item -Recurse assets, engine "$out/"
           Copy-Item LICENSE, README.md "$out/"
 
           Invoke-WebRequest "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile pt.zip
           Expand-Archive pt.zip -DestinationPath pt
-          New-Item -ItemType Directory "$out/tools" | Out-Null
+          New-Item -ItemType Directory -Force "$out/tools" | Out-Null
           Copy-Item pt/platform-tools/adb.exe, pt/platform-tools/AdbWinApi.dll, pt/platform-tools/AdbWinUsbApi.dll "$out/tools/"
 
           Compress-Archive -Path "$out/*" -DestinationPath "dist/yisuan-$env:TAG_NAME-windows-x64.zip"

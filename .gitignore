@@ -1,19 +1,17 @@
-# Python
-.venv/
-__pycache__/
-*.pyc
-
-# Android
-android/.gradle/
-android/.kotlin/
-android/.idea/
-android/local.properties
-android/build/
-android/app/build/
+# Gradle / Kotlin / IDE
+.gradle/
+.kotlin/
+.idea/
+local.properties
 *.iml
+build/
+core/build/
+app/build/
+desktop/build/
 
-# 第三方二进制（按 README 自行下载）
+# 第三方二进制（按 README 自行下载或 CI 自动打包）
 tools/
 
 # 运行时生成
 assets/grid.json
+dist/
