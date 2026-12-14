@@ -1,17 +1,15 @@
 """弈算程序入口。"""
 
-import os
 import traceback
 
 
 def main() -> None:
-    root_dir = os.path.dirname(os.path.abspath(__file__))
     try:
         from src.gui import XiangqiApp
+        from src.paths import APP_ROOT
 
-        XiangqiApp(root_dir).run()
+        XiangqiApp(APP_ROOT).run()
     except Exception:
-        # 无控制台运行时以弹窗提示启动错误
         from tkinter import Tk, messagebox
 
         root = Tk()
