@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">弈算</string>
+    <string name="accessibility_label">弈算自动落子</string>
+    <string name="accessibility_desc">用于在象棋对局界面自动点击执行推荐着法</string>
+</resources>
