@@ -11,6 +11,8 @@ import numpy as np
 import onnxruntime as ort
 from PIL import Image
 
+from src.paths import APP_ROOT
+
 INITIAL_BOARD_RED_BOTTOM: list[list[str]] = [
     ["r", "n", "b", "a", "k", "a", "b", "n", "r"],
     ["", "", "", "", "", "", "", "", ""],
@@ -36,11 +38,7 @@ _YOLO_CLASSES = (
     "BOARD",                             # 14 棋盘
 )
 
-_DEFAULT_MODEL_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "assets",
-    "xiangqi_yolo.onnx",
-)
+_DEFAULT_MODEL_PATH = os.path.join(APP_ROOT, "assets", "xiangqi_yolo.onnx")
 _SESSION_LOCK = threading.Lock()
 _SESSIONS: dict[str, ort.InferenceSession] = {}
 

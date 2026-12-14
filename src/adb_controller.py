@@ -11,8 +11,9 @@ from typing import Optional
 
 from PIL import Image
 
-_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_LOCAL_ADB = os.path.join(_PROJECT_ROOT, "tools", "adb.exe")
+from src.paths import APP_ROOT
+
+_LOCAL_ADB = os.path.join(APP_ROOT, "tools", "adb.exe")
 
 
 class AdbController:

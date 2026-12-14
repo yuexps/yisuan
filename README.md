@@ -7,7 +7,7 @@
 
 ## 功能
 
-- **通用识别**：YOLOv5 ONNX 模型直接检测棋盘与 14 类棋子，无需针对皮肤做配置，已测试天天象棋、JJ 象棋（含 3D 透视、俥/傌 异体字）等
+- **通用识别**：YOLOv5 ONNX 模型直接检测棋盘与 14 类棋子
 - **任意局面接管**：开局或残局、红方或黑方均可，自动判断我方阵营
 - **强棋力**：Pikafish NNUE 多线程搜索，传递着法历史以规避长将 / 重复局面判负
 - **对局容错**：悔棋同步、对方秒应、吃子/将军特效遮挡、切到其他应用后返回、一步绝杀自动收尾
@@ -18,14 +18,18 @@
 
 通过 USB 连接手机，用 ADB 截屏与点击。
 
-**环境要求**：Windows 10/11 x64、Python 3.11+、手机开启 USB 调试（小米需额外开启「USB 调试（安全设置）」）。
+**环境要求**：Windows 10/11 x64、手机开启 USB 调试（小米需额外开启「USB 调试（安全设置）」）。
+
+可直接从 [Releases](../../releases) 下载打包好的 Windows 压缩包，解压后运行 `Yisuan.exe`。
+
+如需从源码运行（Python 3.11+）：
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
 ```
 
-将 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) 中的 `adb.exe`、`AdbWinApi.dll`、`AdbWinUsbApi.dll` 放入 `tools/`，然后双击 `start.bat` 启动（无控制台窗口）。
+将 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) 中的 `adb.exe`、`AdbWinApi.dll`、`AdbWinUsbApi.dll` 放入 `tools/`，然后双击 `start.bat` 启动。
 
 **使用**：手机进入对局页面，点「开始接管对局」。运行中如果状态卡住，点「强制我方走」可立即重新识别并由我方走棋。
 
@@ -33,11 +37,11 @@ python -m venv .venv
 
 面向 Android 15+（`minSdk 35`），仅支持 arm64-v8a，原生库均为 16KB 页对齐。
 
-**构建**：用 Android Studio 打开 `android/` 目录，或使用 Gradle 8.9+ 与 JDK 17：
+**构建**：用 Android Studio 打开 `android/` 目录，或直接运行 Gradle Wrapper：
 
 ```powershell
 cd android
-gradle assembleDebug
+.\gradlew assembleDebug
 ```
 
 **使用**：
