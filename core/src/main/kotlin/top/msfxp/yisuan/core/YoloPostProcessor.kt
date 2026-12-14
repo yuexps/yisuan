@@ -19,6 +19,16 @@ object YoloPostProcessor {
     data class BoardBox(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val score: Float)
     data class DetPiece(val code: Char, val score: Float, val cx: Float, val cy: Float, val bw: Float, val bh: Float)
     data class LetterboxMeta(val scale: Float, val padX: Int, val padY: Int, val srcW: Int, val srcH: Int)
+    data class RoiRect(
+        val srcX1: Int,
+        val srcY1: Int,
+        val srcX2: Int,
+        val srcY2: Int,
+        val dstX1: Int,
+        val dstY1: Int,
+        val dstX2: Int,
+        val dstY2: Int,
+    )
 
     fun computeLetterbox(srcW: Int, srcH: Int): LetterboxMeta {
         val scale = min(INPUT_SIZE.toFloat() / srcW, INPUT_SIZE.toFloat() / srcH)
@@ -27,6 +37,25 @@ object YoloPostProcessor {
         val padX = (INPUT_SIZE - nw) / 2
         val padY = (INPUT_SIZE - nh) / 2
         return LetterboxMeta(scale = scale, padX = padX, padY = padY, srcW = srcW, srcH = srcH)
+    }
+
+    /** 计算棋盘外扩 ROI 在原图与 Letterbox 画布中的对应区域。 */
+    fun computeRoiRect(grid: BoardGrid, meta: LetterboxMeta, marginCells: Float = 1.15f): RoiRect? {
+        val maxDx = max(grid.dx, max(grid.dxTop, grid.dxBot))
+        val xMid = grid.x0 + 4f * grid.dx
+        val halfW = (4f + marginCells) * maxDx
+        val srcX1 = (xMid - halfW).roundToInt().coerceIn(0, meta.srcW)
+        val srcX2 = (xMid + halfW).roundToInt().coerceIn(srcX1, meta.srcW)
+        val srcY1 = (grid.y0 - marginCells * grid.dy).roundToInt().coerceIn(0, meta.srcH)
+        val srcY2 = (grid.y0 + (9f + marginCells) * grid.dy).roundToInt().coerceIn(srcY1, meta.srcH)
+
+        val dstX1 = (meta.padX + srcX1 * meta.scale).roundToInt().coerceIn(0, INPUT_SIZE)
+        val dstY1 = (meta.padY + srcY1 * meta.scale).roundToInt().coerceIn(0, INPUT_SIZE)
+        val dstX2 = (meta.padX + srcX2 * meta.scale).roundToInt().coerceIn(dstX1, INPUT_SIZE)
+        val dstY2 = (meta.padY + srcY2 * meta.scale).roundToInt().coerceIn(dstY1, INPUT_SIZE)
+
+        if (srcX2 <= srcX1 || srcY2 <= srcY1 || dstX2 <= dstX1 || dstY2 <= dstY1) return null
+        return RoiRect(srcX1, srcY1, srcX2, srcY2, dstX1, dstY1, dstX2, dstY2)
     }
 
     /** 将 ARGB 像素数组转为 CHW 归一化 Float 缓冲。 */
@@ -44,7 +73,7 @@ object YoloPostProcessor {
     fun decodeOutput(
         rawOut: Array<FloatArray>,
         meta: LetterboxMeta,
-        confTh: Float = 0.55f,
+        confTh: Float = 0.45f,
     ): Pair<BoardBox?, List<DetPiece>> {
         var bestBoard: BoardBox? = null
         val rawPieces = ArrayList<DetPiece>(48)
@@ -97,14 +126,45 @@ object YoloPostProcessor {
         val pw = if (inPieces.isNotEmpty()) median(inPieces.map { it.bw }) else bwBox / 9.2f
         val ph = if (inPieces.isNotEmpty()) median(inPieces.map { it.bh }) else bhBox / 10.2f
 
-        var x0 = boardBox.x1 + pw * 0.52f
-        var dx = (bwBox - pw * 1.04f) / 8f
-        var y0 = boardBox.y1 + ph * 0.52f
-        var dy = (bhBox - ph * 1.04f) / 9f
+        // 在不同棋盘边框留白假设中择优作为初值，避免残局时底线棋子落出 0..9
+        var bestMargin = 0.52f
+        var bestInliers = -1
+        var bestErrSum = Float.MAX_VALUE
+        for (m in floatArrayOf(0.05f, 0.28f, 0.52f)) {
+            val tx0 = boardBox.x1 + pw * m
+            val tdx = (bwBox - pw * (2f * m)) / 8f
+            val ty0 = boardBox.y1 + ph * m
+            val tdy = (bhBox - ph * (2f * m)) / 9f
+            if (tdx <= 1f || tdy <= 1f) continue
+            var inliers = 0
+            var errSum = 0f
+            for (p in inPieces) {
+                val rf = (p.cy - ty0) / tdy
+                val cf = (p.cx - tx0) / tdx
+                val ri = rf.roundToInt()
+                val ci = cf.roundToInt()
+                val er = abs(rf - ri)
+                val ec = abs(cf - ci)
+                if (ri in 0..9 && ci in 0..8 && er < 0.38f && ec < 0.38f) {
+                    inliers++
+                    errSum += er + ec
+                }
+            }
+            if (inliers > bestInliers || (inliers == bestInliers && errSum < bestErrSum)) {
+                bestInliers = inliers
+                bestErrSum = errSum
+                bestMargin = m
+            }
+        }
+
+        var x0 = boardBox.x1 + pw * bestMargin
+        var dx = (bwBox - pw * (2f * bestMargin)) / 8f
+        var y0 = boardBox.y1 + ph * bestMargin
+        var dy = (bhBox - ph * (2f * bestMargin)) / 9f
         var dxTop = dx
         var dxBot = dx
 
-        if (inPieces.size >= 6) {
+        if (inPieces.size >= 4) {
             val ptsR = ArrayList<Float>()
             val ptsC = ArrayList<Float>()
             val ptsX = ArrayList<Float>()
@@ -121,17 +181,17 @@ object YoloPostProcessor {
                     ptsY.add(p.cy)
                 }
             }
-            if (ptsR.size >= 6) {
+            if (ptsR.size >= 4) {
                 val rSpan = (ptsR.maxOrNull() ?: 0f) - (ptsR.minOrNull() ?: 0f)
                 val cSpan = (ptsC.maxOrNull() ?: 0f) - (ptsC.minOrNull() ?: 0f)
-                if (rSpan >= 4f) {
+                if (rSpan >= 3f) {
                     val (y0Fit, dyFit) = olsLine(ptsR, ptsY)
                     if (dyFit in (0.85f * dy)..(1.15f * dy)) {
                         y0 = y0Fit
                         dy = dyFit
                     }
                 }
-                if (cSpan >= 4f) {
+                if (cSpan >= 3f) {
                     val (x0Fit, dxFit) = olsLine(ptsC, ptsX)
                     if (dxFit in (0.85f * dx)..(1.15f * dx)) {
                         x0 = x0Fit
@@ -139,9 +199,11 @@ object YoloPostProcessor {
                         dxTop = dx
                         dxBot = dx
                     }
-                    val fitted = fitPerspective(ptsR, ptsC, ptsX, dx)
-                    dxTop = fitted.first
-                    dxBot = fitted.second
+                    if (ptsR.size >= 6) {
+                        val fitted = fitPerspective(ptsR, ptsC, ptsX, dx)
+                        dxTop = fitted.first
+                        dxBot = fitted.second
+                    }
                 }
             }
         }

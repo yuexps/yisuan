@@ -67,6 +67,8 @@ class PikafishEngine(
     var hashMb: Int = 128
         private set
 
+    fun currentProcess(): Process? = process
+
     fun start(threads: Int = 4, hashMb: Int = 128) = synchronized(sessionLock) {
         this.threads = clampThreads(threads)
         this.hashMb = clampHash(hashMb)
@@ -103,6 +105,18 @@ class PikafishEngine(
         }
     }
 
+    /** 通过引擎 `go perft 1` 毫秒级获取当前局面全部合法 UCI 着法。 */
+    fun legalMoves(fen: String, moves: List<String> = emptyList()): List<String> = synchronized(sessionLock) {
+        ensureStartedLocked()
+        return try {
+            runPerft1Locked(fen, moves)
+        } catch (e: IOException) {
+            logger("引擎管道异常，自动重启: ${e.message}")
+            restartProcessLocked()
+            runPerft1Locked(fen, moves)
+        }
+    }
+
     fun searchBestMove(
         fen: String,
         moveTimeMs: Int,
@@ -135,6 +149,27 @@ class PikafishEngine(
         stopSearch()
         synchronized(sessionLock) {
             closeProcessLocked()
+        }
+    }
+
+    private fun runPerft1Locked(fen: String, moves: List<String>): List<String> {
+        val posCmd = if (moves.isNotEmpty()) {
+            "position fen $fen moves ${moves.joinToString(" ")}"
+        } else {
+            "position fen $fen"
+        }
+        sendLocked(posCmd)
+        sendLocked("go perft 1")
+
+        val result = ArrayList<String>(48)
+        val r = reader ?: throw IOException("引擎输出流未就绪")
+        while (true) {
+            val line = r.readLine()?.trim() ?: throw IOException("引擎意外退出")
+            if (line.startsWith("Nodes searched:")) return result
+            val match = PERFT_MOVE_RE.matchEntire(line)
+            if (match != null) {
+                result.add(match.groupValues[1])
+            }
         }
     }
 
@@ -282,5 +317,6 @@ class PikafishEngine(
         private val WDL_RE = Regex("\\bwdl\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)")
         private val NPS_RE = Regex("\\bnps\\s+(\\d+)")
         private val PV_RE = Regex("\\bpv\\s+(.+)$")
+        private val PERFT_MOVE_RE = Regex("^([a-i][0-9][a-i][0-9]):\\s*\\d+$")
     }
 }

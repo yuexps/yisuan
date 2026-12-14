@@ -99,7 +99,7 @@ tasks.register<Exec>("packageWindows") {
     val slimLibDir = layout.buildDirectory.dir("slim-lib").get().asFile
     val runtimeDir = layout.buildDirectory.dir("minimal-runtime").get().asFile
     val iconFile = rootProject.file("assets/yisuan.ico")
-    val appVersion = (project.findProperty("appVersion") as? String) ?: "1.1"
+    val appVersion = (project.findProperty("appVersion") as? String) ?: "1.2"
 
     doFirst {
         outDir.deleteRecursively()

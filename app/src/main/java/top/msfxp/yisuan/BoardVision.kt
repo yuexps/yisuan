@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.util.Log
 import top.msfxp.yisuan.core.BoardGrid
 import top.msfxp.yisuan.core.BoardRecognizer
@@ -66,14 +67,15 @@ class BoardVision(private val context: Context) : BoardRecognizer {
     override fun recognizeBoard(frame: ScreenFrame, grid: BoardGrid): Pair<BoardState, Float> {
         val bmp = (frame as? BitmapScreenFrame)?.bitmap
             ?: return Pair(BoardState.fromGrid(Array(BoardState.ROWS) { CharArray(BoardState.COLS) { BoardState.EMPTY } }), 0f)
-        val (boardBox, pieces) = runYolo(bmp)
+        val (boardBox, pieces) = runYolo(bmp, roiGrid = grid)
         return YoloPostProcessor.mapToBoard(boardBox, pieces, grid)
     }
 
     @Synchronized
     private fun runYolo(
         bitmap: Bitmap,
-        confTh: Float = 0.55f,
+        roiGrid: BoardGrid? = null,
+        confTh: Float = 0.45f,
     ): Pair<YoloPostProcessor.BoardBox?, List<YoloPostProcessor.DetPiece>> {
         val sess = session ?: run {
             if (!ensureLoaded()) return Pair(null, emptyList())
@@ -81,10 +83,7 @@ class BoardVision(private val context: Context) : BoardRecognizer {
         }
 
         val meta = YoloPostProcessor.computeLetterbox(bitmap.width, bitmap.height)
-        val nw = (bitmap.width * meta.scale).roundToInt().coerceAtLeast(1)
-        val nh = (bitmap.height * meta.scale).roundToInt().coerceAtLeast(1)
-
-        val resized = Bitmap.createScaledBitmap(bitmap, nw, nh, true)
+        val roi = roiGrid?.let { YoloPostProcessor.computeRoiRect(it, meta) }
         val canvasBmp = Bitmap.createBitmap(
             YoloPostProcessor.INPUT_SIZE,
             YoloPostProcessor.INPUT_SIZE,
@@ -93,7 +92,16 @@ class BoardVision(private val context: Context) : BoardRecognizer {
         try {
             val canvas = Canvas(canvasBmp)
             canvas.drawColor(Color.rgb(114, 114, 114))
-            canvas.drawBitmap(resized, meta.padX.toFloat(), meta.padY.toFloat(), filterPaint)
+            if (roi != null) {
+                val srcRect = Rect(roi.srcX1, roi.srcY1, roi.srcX2, roi.srcY2)
+                val dstRect = Rect(roi.dstX1, roi.dstY1, roi.dstX2, roi.dstY2)
+                canvas.drawBitmap(bitmap, srcRect, dstRect, filterPaint)
+            } else {
+                val nw = (bitmap.width * meta.scale).roundToInt().coerceAtLeast(1)
+                val nh = (bitmap.height * meta.scale).roundToInt().coerceAtLeast(1)
+                val dstRect = Rect(meta.padX, meta.padY, meta.padX + nw, meta.padY + nh)
+                canvas.drawBitmap(bitmap, null, dstRect, filterPaint)
+            }
             canvasBmp.getPixels(
                 pixelBuf,
                 0,
@@ -104,7 +112,6 @@ class BoardVision(private val context: Context) : BoardRecognizer {
                 YoloPostProcessor.INPUT_SIZE,
             )
         } finally {
-            resized.recycle()
             canvasBmp.recycle()
         }
 

@@ -31,6 +31,7 @@ class OverlayController(
 
     private var statusDot: View? = null
     private var tvHeader: TextView? = null
+    private var tvCpu: TextView? = null
     private var tvWinRate: TextView? = null
     private var tvMate: TextView? = null
     private var btnStartPause: TextView? = null
@@ -78,6 +79,7 @@ class OverlayController(
 
         statusDot = panel.findViewById(R.id.statusDot)
         tvHeader = panel.findViewById(R.id.tvHeader)
+        tvCpu = panel.findViewById(R.id.tvCpu)
         tvWinRate = panel.findViewById(R.id.tvWinRate)
         tvMate = panel.findViewById(R.id.tvMate)
         btnStartPause = panel.findViewById(R.id.btnStartPause)
@@ -116,8 +118,8 @@ class OverlayController(
     fun setHeader(text: String) {
         val dotColor = when {
             text.contains("思考") || text.contains("识别") -> "#FF9500"
-            text.contains("落子") || text.contains("就绪") -> "#34C759"
-            text.startsWith("等黑") || text.startsWith("等红") -> "#007AFF"
+            text.contains("落子") || text.contains("就绪") || text.contains("绝杀") -> "#34C759"
+            text.startsWith("等黑") || text.startsWith("等红") || text.startsWith("推荐") -> "#007AFF"
             text.contains("异常") || text.contains("未") -> "#FF3B30"
             else -> "#8E8E93"
         }
@@ -147,6 +149,12 @@ class OverlayController(
             tvWinRate?.setTextColor(wrColor)
             tvMate?.text = mateText
             tvMate?.setTextColor(mateColor)
+        }
+    }
+
+    fun updateCpu(percent: Int) {
+        mainHandler.post {
+            tvCpu?.text = "CPU ${percent}%"
         }
     }
 

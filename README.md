@@ -27,7 +27,7 @@
 要求 Windows 10/11 x64，手机开启 USB 调试（小米需另开「USB 调试（安全设置）」）。
 
 - **直接运行（免安装 Java）**：从 [Releases](../../releases) 下载压缩包解压后直接双击 `Yisuan.exe`
-- **从源码运行/打包**：需 JDK 17+，将 [Platform-Tools](https://developer.android.com/tools/releases/platform-tools) 放入 `tools/`，运行 `.\gradlew.bat :desktop:run` 或 `.\gradlew.bat :desktop:packageWindows`
+- **从源码运行/打包**：需 JDK 17+，将 [Platform-Tools](https://developer.android.com/tools/releases/platform-tools) 与 [scrcpy-server-v5.1](https://github.com/Genymobile/scrcpy/releases/tag/v5.1) 放入 `tools/`，并确保系统 `PATH` 或 `tools/` 中存在 `ffmpeg.exe`，运行 `.\gradlew.bat :desktop:run` 或 `.\gradlew.bat :desktop:packageWindows`
 
 ## 致谢与许可证
 
@@ -37,5 +37,7 @@
 | [VinXiangQi](https://github.com/Vincentzyx/VinXiangQi) | 棋盘与棋子识别模型 | GPL-3.0 |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) | 模型推理 | MIT |
 | [Shizuku API](https://github.com/RikkaApps/Shizuku-API) | ADB 权限桥接 | Apache-2.0 |
+| [scrcpy](https://github.com/Genymobile/scrcpy) | 桌面端低延迟视频流与触摸控制 | Apache-2.0 |
+| [FFmpeg](https://ffmpeg.org/) | H.264 视频流解码 | GPL / LGPL |
 
 本项目基于 [GPL-3.0](LICENSE) 开源；Pikafish NNUE 权重另受 [NNUE-License](engine/NNUE-License.md) 约束，未经许可不得商用。

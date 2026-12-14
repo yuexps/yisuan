@@ -58,14 +58,15 @@ class DesktopBoardVision(private val modelFile: File) : BoardRecognizer, AutoClo
     override fun recognizeBoard(frame: ScreenFrame, grid: BoardGrid): Pair<BoardState, Float> {
         val img = (frame as? BufferedImageFrame)?.image
             ?: return Pair(BoardState.fromGrid(Array(BoardState.ROWS) { CharArray(BoardState.COLS) { BoardState.EMPTY } }), 0f)
-        val (boardBox, pieces) = runYolo(img)
+        val (boardBox, pieces) = runYolo(img, roiGrid = grid)
         return YoloPostProcessor.mapToBoard(boardBox, pieces, grid)
     }
 
     @Synchronized
     private fun runYolo(
         image: BufferedImage,
-        confTh: Float = 0.55f,
+        roiGrid: BoardGrid? = null,
+        confTh: Float = 0.45f,
     ): Pair<YoloPostProcessor.BoardBox?, List<YoloPostProcessor.DetPiece>> {
         val sess = session ?: run {
             ensureLoaded()
@@ -73,15 +74,31 @@ class DesktopBoardVision(private val modelFile: File) : BoardRecognizer, AutoClo
         }
 
         val meta = YoloPostProcessor.computeLetterbox(image.width, image.height)
-        val nw = (image.width * meta.scale).roundToInt().coerceAtLeast(1)
-        val nh = (image.height * meta.scale).roundToInt().coerceAtLeast(1)
+        val roi = roiGrid?.let { YoloPostProcessor.computeRoiRect(it, meta) }
 
         val g = letterboxImg.createGraphics()
         try {
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
             g.color = Color(114, 114, 114)
             g.fillRect(0, 0, YoloPostProcessor.INPUT_SIZE, YoloPostProcessor.INPUT_SIZE)
-            g.drawImage(image, meta.padX, meta.padY, nw, nh, null)
+            if (roi != null) {
+                g.drawImage(
+                    image,
+                    roi.dstX1,
+                    roi.dstY1,
+                    roi.dstX2,
+                    roi.dstY2,
+                    roi.srcX1,
+                    roi.srcY1,
+                    roi.srcX2,
+                    roi.srcY2,
+                    null,
+                )
+            } else {
+                val nw = (image.width * meta.scale).roundToInt().coerceAtLeast(1)
+                val nh = (image.height * meta.scale).roundToInt().coerceAtLeast(1)
+                g.drawImage(image, meta.padX, meta.padY, nw, nh, null)
+            }
         } finally {
             g.dispose()
         }

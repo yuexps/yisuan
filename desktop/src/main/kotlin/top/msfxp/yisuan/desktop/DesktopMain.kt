@@ -77,7 +77,16 @@ class YisuanDesktopWindow(private val projectRoot: File) : JFrame("弈算") {
     private val maxThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 64)
     private val defaultThreads = (maxThreads / 2).coerceIn(4, 16).coerceAtMost(maxThreads)
 
-    private val driver = AdbScreenDriver(AdbScreenDriver.resolveAdbPath(projectRoot)) { appendLog(it) }
+    private val adbPath = AdbScreenDriver.resolveAdbPath(projectRoot)
+    private val driver = AdbScreenDriver(
+        adbPath = adbPath,
+        scrcpyClient = ScrcpyStreamClient(
+            adbPath = adbPath,
+            serverJar = ScrcpyStreamClient.resolveServerJar(projectRoot),
+            ffmpegPath = ScrcpyStreamClient.resolveFfmpegPath(projectRoot),
+            logger = { appendLog(it) },
+        ),
+    )
     private val vision = DesktopBoardVision(resolveAsset(projectRoot, "assets/xiangqi_yolo.onnx"))
     private val engine = PikafishEngine(
         exeProvider = { resolveAsset(projectRoot, "engine/Pikafish-Windows-x86-64-universal.exe") },
@@ -90,6 +99,7 @@ class YisuanDesktopWindow(private val projectRoot: File) : JFrame("弈算") {
     private val lblDevice = createLabel("设备：检测中...", 12, LightTheme.SUBTEXT)
     private val lblStatus = createLabel("就绪", 16, LightTheme.BLUE, bold = true)
     private val lblSide = createLabel("阵营：待识别", 12, LightTheme.TEXT)
+    private val lblCpu = createLabel("CPU --%", 11, LightTheme.SUBTEXT)
     private val lblMove = createLabel("推荐着法：--", 18, LightTheme.TEXT, bold = true)
     private val lblEval = createLabel("深度 -- · 评估 --", 12, LightTheme.SUBTEXT)
 
@@ -140,9 +150,10 @@ class YisuanDesktopWindow(private val projectRoot: File) : JFrame("弈算") {
                         lblStatus.text = text
                         lblStatus.foreground = when {
                             text.contains("思考") || text.contains("识别") -> LightTheme.ORANGE
-                            text.contains("落子") || text.contains("就绪") -> LightTheme.GREEN
-                            text.startsWith("等黑") || text.startsWith("等红") -> LightTheme.BLUE
-                            else -> LightTheme.RED
+                            text.contains("落子") || text.contains("就绪") || text.contains("绝杀") -> LightTheme.GREEN
+                            text.startsWith("等黑") || text.startsWith("等红") || text.startsWith("推荐") -> LightTheme.BLUE
+                            text.contains("未连接") || text.contains("异常") || text.contains("失败") || text.contains("断开") -> LightTheme.RED
+                            else -> LightTheme.SUBTEXT
                         }
                     }
                 }
@@ -167,10 +178,12 @@ class YisuanDesktopWindow(private val projectRoot: File) : JFrame("弈算") {
                     mySide: Side,
                     bestMoveCells: Pair<Cell, Cell>?,
                     lastOppMoveCells: Pair<Cell, Cell>?,
+                    lastMyMoveCells: Pair<Cell, Cell>?,
+                    isPreview: Boolean,
                 ) {
                     SwingUtilities.invokeLater {
                         lblSide.text = "我方阵营：${mySide.cnName}方 (${board.pieceCount()}子)"
-                        boardPanel.updateState(board, bestMoveCells, lastOppMoveCells)
+                        boardPanel.updateState(board, bestMoveCells, lastOppMoveCells, lastMyMoveCells, isPreview)
                     }
                 }
 
@@ -184,6 +197,7 @@ class YisuanDesktopWindow(private val projectRoot: File) : JFrame("弈算") {
         minimumSize = size
         isResizable = true
         setLocationRelativeTo(null)
+        startCpuMonitor()
         startStartupInit()
     }
 
@@ -209,7 +223,14 @@ class YisuanDesktopWindow(private val projectRoot: File) : JFrame("弈算") {
             add(Box.createVerticalStrut(8))
             add(lblStatus)
             add(Box.createVerticalStrut(4))
-            add(lblSide)
+            val sideRow = JPanel(BorderLayout()).apply {
+                isOpaque = false
+                alignmentX = Component.LEFT_ALIGNMENT
+                maximumSize = Dimension(Int.MAX_VALUE, 20)
+                add(lblSide, BorderLayout.WEST)
+                add(lblCpu, BorderLayout.EAST)
+            }
+            add(sideRow)
             add(Box.createVerticalStrut(10))
             add(lblMove)
             add(Box.createVerticalStrut(4))
@@ -301,6 +322,7 @@ class YisuanDesktopWindow(private val projectRoot: File) : JFrame("弈算") {
             override fun windowClosing(e: WindowEvent?) {
                 stopLoop()
                 scope.cancel()
+                driver.close()
                 engine.close()
                 vision.close()
             }
@@ -308,6 +330,45 @@ class YisuanDesktopWindow(private val projectRoot: File) : JFrame("弈算") {
     }
 
     private fun currentHashMb(): Int = hashOptions[sliderHash.value.coerceIn(0, hashOptions.lastIndex)]
+
+    /** 每秒采样本进程与 Pikafish 子进程合计 CPU 占比。 */
+    private fun startCpuMonitor() {
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val selfHandle = ProcessHandle.current()
+        scope.launch {
+            var lastSelfMs = selfHandle.info().totalCpuDuration().map { it.toMillis() }.orElse(0L)
+            var lastEngPid = -1L
+            var lastEngMs = 0L
+            var lastWallMs = System.nanoTime() / 1_000_000L
+            while (isActive) {
+                delay(1000L)
+                val nowWallMs = System.nanoTime() / 1_000_000L
+                val wallDelta = (nowWallMs - lastWallMs).coerceAtLeast(1L)
+                val curSelfMs = selfHandle.info().totalCpuDuration().map { it.toMillis() }.orElse(lastSelfMs)
+                val selfDelta = (curSelfMs - lastSelfMs).coerceAtLeast(0L)
+
+                val engHandle = runCatching { engine.currentProcess()?.takeIf { it.isAlive }?.toHandle() }.getOrNull()
+                val engDelta = if (engHandle != null) {
+                    val pid = engHandle.pid()
+                    val curEngMs = engHandle.info().totalCpuDuration().map { it.toMillis() }.orElse(0L)
+                    val delta = if (pid == lastEngPid) (curEngMs - lastEngMs).coerceAtLeast(0L) else 0L
+                    lastEngPid = pid
+                    lastEngMs = curEngMs
+                    delta
+                } else {
+                    lastEngPid = -1L
+                    lastEngMs = 0L
+                    0L
+                }
+
+                lastSelfMs = curSelfMs
+                lastWallMs = nowWallMs
+
+                val pct = (((selfDelta + engDelta).toDouble() / (wallDelta * cores)) * 100.0).toInt().coerceIn(0, 100)
+                SwingUtilities.invokeLater { lblCpu.text = "CPU ${pct}%" }
+            }
+        }
+    }
 
     private fun startStartupInit() {
         scope.launch {
@@ -558,7 +619,18 @@ private class AppleSliderUI(slider: JSlider) : BasicSliderUI(slider) {
 }
 
 private class WinRateBar : JPanel() {
-    private var winRate: Float = 50f
+    private var displayRate: Float = 50f
+    private var targetRate: Float = 50f
+    private val smoothTimer = javax.swing.Timer(16) {
+        val diff = targetRate - displayRate
+        if (kotlin.math.abs(diff) < 0.15f) {
+            displayRate = targetRate
+            stopSmoothTimer()
+        } else {
+            displayRate += diff * 0.25f
+        }
+        repaint()
+    }
 
     init {
         minimumSize = Dimension(300, 34)
@@ -569,11 +641,16 @@ private class WinRateBar : JPanel() {
     }
 
     fun setWinRate(value: Float) {
-        winRate = value.coerceIn(0f, 100f)
-        repaint()
+        targetRate = value.coerceIn(0f, 100f)
+        if (!smoothTimer.isRunning) smoothTimer.start()
+    }
+
+    private fun stopSmoothTimer() {
+        if (smoothTimer.isRunning) smoothTimer.stop()
     }
 
     override fun paintComponent(g: Graphics) {
+        super.paintComponent(g)
         val g2 = g.create() as Graphics2D
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
         g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
@@ -582,7 +659,7 @@ private class WinRateBar : JPanel() {
         g2.color = LightTheme.SUBTEXT
         g2.drawString("胜率估算", 0, 12)
 
-        val pct = String.format("%.1f%%", winRate)
+        val pct = String.format("%.1f%%", displayRate)
         g2.font = Font("Microsoft YaHei UI", Font.BOLD, 11)
         g2.color = LightTheme.TEXT
         val fm = g2.fontMetrics
@@ -593,10 +670,10 @@ private class WinRateBar : JPanel() {
         g2.color = LightTheme.BORDER
         g2.fillRoundRect(0, barY, width, barH, barH, barH)
 
-        val fillW = (width * (winRate / 100f)).toInt().coerceIn(0, width)
+        val fillW = (width * (displayRate / 100f)).toInt().coerceIn(0, width)
         g2.color = when {
-            winRate >= 55f -> LightTheme.GREEN
-            winRate <= 45f -> LightTheme.RED
+            displayRate >= 55f -> LightTheme.GREEN
+            displayRate <= 45f -> LightTheme.RED
             else -> LightTheme.BLUE
         }
         g2.fillRoundRect(0, barY, fillW, barH, barH, barH)

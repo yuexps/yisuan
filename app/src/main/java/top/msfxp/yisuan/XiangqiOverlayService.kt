@@ -8,12 +8,17 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Bundle
 import android.os.IBinder
+import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import top.msfxp.yisuan.core.EngineInfo
 import top.msfxp.yisuan.core.GameConfig
@@ -40,6 +45,7 @@ class XiangqiOverlayService : Service() {
     private val accessibilityDriver = AccessibilityScreenDriver()
 
     private var gameJob: Job? = null
+    private var cpuJob: Job? = null
 
     @Volatile
     private var config = GameConfig()
@@ -111,6 +117,7 @@ class XiangqiOverlayService : Service() {
         startForeground(NOTIF_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         overlay.attach()
         isServiceRunning = true
+        startCpuMonitor()
 
         serviceScope.launch {
             overlay.setHeader("加载中...")
@@ -129,6 +136,7 @@ class XiangqiOverlayService : Service() {
 
     override fun onDestroy() {
         isServiceRunning = false
+        cpuJob?.cancel()
         stopGameLoop(silent = true)
         serviceScope.cancel()
         engine.close()
@@ -183,6 +191,66 @@ class XiangqiOverlayService : Service() {
             overlay.setHeader("已暂停")
             AppLog.add("已手动暂停")
         }
+    }
+
+    /** 每秒采样本进程与 Pikafish 子进程合计 CPU 占比。 */
+    private fun startCpuMonitor() {
+        if (cpuJob?.isActive == true) return
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val clkTck = runCatching { Os.sysconf(OsConstants._SC_CLK_TCK) }.getOrDefault(100L).coerceAtLeast(1L)
+        cpuJob = serviceScope.launch(Dispatchers.IO) {
+            var lastSelfTicks = readProcTicks("/proc/self/stat")
+            var lastEnginePid = -1
+            var lastEngineTicks = 0L
+            var lastWallMs = SystemClock.elapsedRealtime()
+            while (isActive) {
+                delay(1000L)
+                val nowWallMs = SystemClock.elapsedRealtime()
+                val wallDelta = (nowWallMs - lastWallMs).coerceAtLeast(1L)
+                val curSelfTicks = readProcTicks("/proc/self/stat")
+                val selfDelta = (curSelfTicks - lastSelfTicks).coerceAtLeast(0L)
+
+                val engPid = extractProcessPid(engine.currentProcess())
+                val engDelta = if (engPid > 0) {
+                    val curEngTicks = readProcTicks("/proc/$engPid/stat")
+                    val delta = if (engPid == lastEnginePid) (curEngTicks - lastEngineTicks).coerceAtLeast(0L) else 0L
+                    lastEnginePid = engPid
+                    lastEngineTicks = curEngTicks
+                    delta
+                } else {
+                    lastEnginePid = -1
+                    lastEngineTicks = 0L
+                    0L
+                }
+
+                lastSelfTicks = curSelfTicks
+                lastWallMs = nowWallMs
+
+                val cpuMs = (selfDelta + engDelta) * 1000.0 / clkTck
+                val pct = ((cpuMs / (wallDelta * cores)) * 100.0).toInt().coerceIn(0, 100)
+                overlay.updateCpu(pct)
+            }
+        }
+    }
+
+    private fun readProcTicks(path: String): Long {
+        val text = runCatching { File(path).readText() }.getOrNull() ?: return 0L
+        val endIdx = text.lastIndexOf(')')
+        if (endIdx < 0 || endIdx + 2 >= text.length) return 0L
+        val fields = text.substring(endIdx + 2).trim().split(' ')
+        if (fields.size <= 12) return 0L
+        val utime = fields[11].toLongOrNull() ?: 0L
+        val stime = fields[12].toLongOrNull() ?: 0L
+        return utime + stime
+    }
+
+    private fun extractProcessPid(proc: Process?): Int {
+        if (proc == null || !proc.isAlive) return -1
+        return runCatching {
+            val f = proc.javaClass.getDeclaredField("pid")
+            f.isAccessible = true
+            f.getInt(proc)
+        }.getOrDefault(-1)
     }
 
     private fun createNotificationChannel() {

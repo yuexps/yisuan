@@ -258,6 +258,11 @@ class BoardState private constructor(private val cells: String) {
             'k' to "將", 'a' to "士", 'b' to "象", 'n' to "馬", 'r' to "車", 'c' to "炮", 'p' to "卒",
         )
 
+        fun initialBoard(mySide: Side): BoardState {
+            val std = BoardState(INITIAL_RED_BOTTOM)
+            return if (mySide == Side.RED) std else std.flipped()
+        }
+
         fun fromGrid(grid: Array<CharArray>): BoardState {
             val sb = StringBuilder(ROWS * COLS)
             for (r in 0 until ROWS) {
